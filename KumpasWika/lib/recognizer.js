@@ -3,9 +3,10 @@ const { loadForest, predict } = require('./forest');
 const { extractTwoHandFeatures, toRecords, staticFeaturesV2, videoFeaturesV2 } = require('./features');
 
 class SignRecognizer {
-  constructor(staticJson, videoJson) {
-    this.staticForest = loadForest(staticJson);
-    this.videoForest = loadForest(videoJson);
+
+  constructor(lettersJson, phrasesJson) {
+    this.staticForest = loadForest(lettersJson, cfg.MERGE_DUPLICATE_CLASSES);
+    this.videoForest = loadForest(phrasesJson, cfg.MERGE_DUPLICATE_CLASSES);
 
     this.staticV = this.staticForest.featureVersion;
     this.videoV = this.videoForest.featureVersion;
@@ -13,12 +14,12 @@ class SignRecognizer {
     const wantVideo = this.videoV === 2 ? cfg.FEATURES_PER_VIDEO_V2 : cfg.FEATURES_PER_VIDEO;
     if (this.staticForest.nFeatures !== wantStatic) {
       throw new Error(
-        `Static model expects ${this.staticForest.nFeatures} features, app builds ${wantStatic}.`
+        `Letters model expects ${this.staticForest.nFeatures} features, app builds ${wantStatic}.`
       );
     }
     if (this.videoForest.nFeatures !== wantVideo) {
       throw new Error(
-        `Video model expects ${this.videoForest.nFeatures} features (v${this.videoV}), app builds ${wantVideo}.`
+        `Phrases model expects ${this.videoForest.nFeatures} features (v${this.videoV}), app builds ${wantVideo}.`
       );
     }
 
@@ -38,10 +39,14 @@ class SignRecognizer {
     this.noHandFrames = 0;
     this.frameNo = 0;
     this.lastVideo = null;
-    this.motionTrail = []; // { t, x, y, s } of the first hand; survives _clearWindow()
+    this.motionTrail = []; 
+    this._resetUnknown();
   }
 
-  // How far the wrist travelled over the last MOTION_WINDOW_MS, in hand sizes.
+  _resetUnknown(now) {
+    this.unk = { start: now === undefined ? null : now, best: 0, videoRuns: 0, staticRuns: 0 };
+  }
+
   _motion(now, recs) {
     const trail = this.motionTrail;
     const r = recs[0];
@@ -103,12 +108,12 @@ class SignRecognizer {
       this.noHandFrames++;
       this.recent.push(null);
       if (this.recent.length > cfg.STABLE_WINDOW) this.recent.shift();
-      // Only reset after the hands are really gone, not on one dropped detection.
       if (this.noHandFrames >= cfg.NO_HAND_RESET_FRAMES) {
         this._clearWindow();
         this.motionTrail.length = 0;
         this.recent.length = 0;
         this.lastCommitted = null;
+        this._resetUnknown();
       }
       return {
         handCount: 0,
@@ -117,6 +122,7 @@ class SignRecognizer {
         video: null,
         candidate: null,
         committed: null,
+        unavailable: false,
       };
     }
     this.noHandFrames = 0;
@@ -132,8 +138,6 @@ class SignRecognizer {
     this.times.push(now);
     const moving = this._motion(now, recs) >= cfg.MOTION_GATE;
 
-    // The static (letter) model is ignored while the hand is moving (see sOk below), so
-    // don't spend a 200-tree forest pass on it for those frames. `static` is null then.
     let s = null;
     if (!moving) {
       if (this.staticV === 2) {
@@ -156,7 +160,10 @@ class SignRecognizer {
     const v = this.lastVideo;
 
     const sOk = s !== null && s.confidence >= cfg.STATIC_MIN_CONF;
-    const vOk = v !== null && v.confidence >= cfg.VIDEO_MIN_CONF;
+    const vOk =
+      v !== null &&
+      v.confidence >= cfg.VIDEO_MIN_CONF &&
+      v.confidence >= (cfg.VIDEO_MIN_RATIO || 1) * (v.second || 0);
     let candidate = null;
     if (vOk && (!sOk || v.confidence >= s.confidence)) {
       candidate = { label: v.label, confidence: v.confidence, source: 'video' };
@@ -167,11 +174,29 @@ class SignRecognizer {
     this.recent.push(candidate ? candidate.label : null);
     if (this.recent.length > cfg.STABLE_WINDOW) this.recent.shift();
 
+    const unk = this.unk;
+    if (unk.start === null) unk.start = now;
+    if (s !== null) {
+      unk.staticRuns++;
+      if (s.confidence > unk.best) unk.best = s.confidence;
+    }
+    if (v !== null) {
+      unk.videoRuns++;
+      if (v.confidence > unk.best) unk.best = v.confidence;
+    }
+    if (candidate) this._resetUnknown(now); 
+      cfg.UNKNOWN_ENABLED &&
+      !candidate &&
+      now - this.unk.start >= cfg.UNKNOWN_AFTER_MS &&
+      this.unk.best < cfg.UNKNOWN_MAX_CONF &&
+      (this.unk.videoRuns >= 2 || this.unk.staticRuns >= 3); 
+
     let committed = null;
     if (candidate && candidate.label !== this.lastCommitted) {
       let votes = 0;
       for (let i = 0; i < this.recent.length; i++) if (this.recent[i] === candidate.label) votes++;
-      if (votes >= cfg.STABLE_VOTES) {
+      const instant = candidate.source === 'video' && cfg.VIDEO_INSTANT_COMMIT;
+      if (instant || votes >= cfg.STABLE_VOTES) {
         committed = candidate.label;
         this.lastCommitted = committed;
         if (candidate.source === 'video') this._clearWindow(); 
@@ -186,6 +211,7 @@ class SignRecognizer {
       candidate,
       committed,
       moving,
+      unavailable,
     };
   }
 }
