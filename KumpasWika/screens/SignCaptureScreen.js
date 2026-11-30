@@ -28,7 +28,6 @@ import {
   FRAME_STRIDE,
   SEQUENCE_LENGTH,
   STT_PREFER_ONLINE_ENGLISH,
-  STT_TAGALOG_ONLINE_FALLBACK,
   UI_INTERVAL_MS,
 } from '../lib/config';
 import { labelText } from '../lib/labels';
@@ -45,6 +44,8 @@ import { colors, fonts, radii } from '../theme';
 
 const handPlugin = VisionCameraProxy.initFrameProcessorPlugin('handLandmarker', {});
 const STRIDE = Math.max(1, FRAME_STRIDE | 0); 
+// What the on-screen debug line calls the two models
+const SOURCE_NAMES = { static: 'letters', video: 'phrases' };
 const TRANSCRIPT_COLLAPSED_HEIGHT = 112; // about two rows of word chips
 
 
@@ -269,22 +270,6 @@ export default function SignCaptureScreen({ navigation, route }) {
       restartWith({ ...m, lang: m.offlineLocale, onDevice: true });
       return;
     }
-    if (
-      event.error === 'language-not-supported' &&
-      listeningRef.current &&
-      !m.onDevice &&
-      m.lang === 'fil-PH' &&
-      !m.triedAlt
-    ) {
-      dbg('fil-PH not supported online, trying tl-PH');
-      restartWith({ ...m, lang: 'tl-PH', triedAlt: true });
-      return;
-    }
-    if (event.error === 'network' && !m.onDevice && String(m.lang).toLowerCase().match(/^(fil|tl)/)) {
-      return failMic(
-        'Tagalog speech needs an internet connection unless the offline Filipino model is installed (Google app > Settings > Voice > Offline speech recognition > Filipino).'
-      );
-    }
     failMic(
       event.error === 'not-allowed'
         ? 'Microphone permission denied.'
@@ -331,12 +316,14 @@ export default function SignCaptureScreen({ navigation, route }) {
       const lang = isTagalog ? 'fil-PH' : pickEnglishLocale(localeInfo);
       const langName = lang === 'fil-PH' ? 'Tagalog' : 'English';
       const installedLocale = await offlineModelReady(lang);
+      // English prefers the online recognizer (more accurate) and keeps the offline model
+      // as a fallback; Tagalog keeps using the offline model only.
       const preferOnline = !isTagalog && STT_PREFER_ONLINE_ENGLISH;
       const onDevice = !!installedLocale && !preferOnline;
       if (cancelled()) return;
 
       if (!onDevice) {
-        if (OFFLINE_ONLY.includes(lang) && !STT_TAGALOG_ONLINE_FALLBACK) {
+        if (OFFLINE_ONLY.includes(lang)) {
           const dl = await withTimeout(
             ExpoSpeechRecognitionModule.androidTriggerOfflineModelDownload({ locale: lang }),
             4000,
@@ -550,7 +537,7 @@ export default function SignCaptureScreen({ navigation, route }) {
         device={device}
         format={format}
         isActive
-        pixelFormat="rgb" // required by the MediaPipe plugin
+        pixelFormat="rgb"
         fps={format ? Math.min(30, format.maxFps) : 30}
         frameProcessor={frameProcessor}
       />
@@ -580,16 +567,24 @@ export default function SignCaptureScreen({ navigation, route }) {
         </TouchableOpacity>
       </View>
 
+      {/* usage tip */}
+      <View style={styles.tipBanner} pointerEvents="none">
+        <Text style={styles.tipText}>
+          Please face the camera directly and sign slowly and clearly. Avoid making gestures too
+          quickly for better recognition accuracy.
+        </Text>
+      </View>
+
       {/* bottom panel */}
       <View style={styles.panel}>
         <Text style={styles.meta}>
           HANDS {live ? live.handCount : 0}/2 · FRAMES {live ? live.bufferFill : 0}/{SEQUENCE_LENGTH}
-          {cand ? ` · ${Math.round(cand.confidence * 100)}% ${cand.source.toUpperCase()}` : ''}
+          {cand ? ` · ${Math.round(cand.confidence * 100)}% ${(SOURCE_NAMES[cand.source] || cand.source).toUpperCase()}` : ''}
         </Text>
         {live && (live.rawStatic || live.rawVideo) ? (
           <Text style={styles.meta}>
-            {live.rawStatic ? `S: ${live.rawStatic.label} ${Math.round(live.rawStatic.confidence * 100)}%` : ''}
-            {live.rawVideo ? `   V: ${live.rawVideo.label} ${Math.round(live.rawVideo.confidence * 100)}%` : ''}
+            {live.rawStatic ? `L: ${live.rawStatic.label} ${Math.round(live.rawStatic.confidence * 100)}%` : ''}
+            {live.rawVideo ? `   P: ${live.rawVideo.label} ${Math.round(live.rawVideo.confidence * 100)}%` : ''}
           </Text>
         ) : null}
         <Text
@@ -786,6 +781,23 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
   },
   chipText: { fontFamily: fonts.bodyBold, fontSize: 12, color: colors.white, letterSpacing: 1 },
+  tipBanner: {
+    position: 'absolute',
+    top: 104,
+    left: 20,
+    right: 20,
+    backgroundColor: 'rgba(27,58,107,0.75)',
+    borderRadius: 14,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  tipText: {
+    fontFamily: fonts.body,
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: colors.white,
+    textAlign: 'center',
+  },
   panel: {
     position: 'absolute',
     left: 12,
