@@ -28,6 +28,10 @@ import {
   FRAME_STRIDE,
   SEQUENCE_LENGTH,
   STT_PREFER_ONLINE_ENGLISH,
+  STT_MIN_LENGTH_MS,
+  STT_SILENCE_COMPLETE_MS,
+  STT_SILENCE_POSSIBLY_COMPLETE_MS,
+  STT_TAGALOG_LOCALES,
   UI_INTERVAL_MS,
 } from '../lib/config';
 import { labelText } from '../lib/labels';
@@ -35,9 +39,9 @@ import { getRecognizer, isRecognizerReady } from '../lib/models';
 import { buildWords } from '../lib/sentence';
 import {
   buildVocabulary,
-  fixTranscript,
   pickEnglishLocale,
-  pickTranscript,
+  pickTagalogLocale,
+  processResults,
 } from '../lib/speechFix';
 import { colors, fonts, radii } from '../theme';
 
@@ -49,8 +53,7 @@ const SOURCE_NAMES = { static: 'letters', video: 'phrases' };
 const TRANSCRIPT_COLLAPSED_HEIGHT = 112; // about two rows of word chips
 
 
-const OFFLINE_ONLY = ['fil-PH'];
-const LOCALE_ALIASES = { 'fil-ph': ['fil-ph', 'tl-ph'] };
+const LOCALE_ALIASES = { 'fil-ph': ['fil-ph', 'tl-ph'], 'tl-ph': ['fil-ph', 'tl-ph'] };
 const START_TIMEOUT_MS = 5000; 
 
 const dbg = (...a) => console.log('[STT]', ...a); 
@@ -63,7 +66,7 @@ const withTimeout = (promise, ms, fallback) =>
   ]);
 
 export default function SignCaptureScreen({ navigation, route }) {
-  const [language, setLanguage] = useState(route?.params?.language ?? 'tagalog');
+  const [language, setLanguage] = useState(route?.params?.language ?? 'english');
   const [facing, setFacing] = useState('front');
   const [autoSpeak, setAutoSpeak] = useState(true);
   const [transcript, setTranscript] = useState([]); 
@@ -74,6 +77,8 @@ export default function SignCaptureScreen({ navigation, route }) {
   const [micError, setMicError] = useState(null);
   const [micMode, setMicMode] = useState(''); 
   const [micOpen, setMicOpen] = useState(false); 
+  const [micNote, setMicNote] = useState(null); 
+
   const replyScrollRef = useRef(null);
   const transcriptScrollRef = useRef(null);
   const [expanded, setExpanded] = useState(false);
@@ -102,12 +107,14 @@ export default function SignCaptureScreen({ navigation, route }) {
   const lastUiRef = useRef(0);
   const listeningRef = useRef(false);
   const startTokenRef = useRef(0); 
-  const modeRef = useRef({ lang: 'fil-PH', onDevice: false, continuous: true });
+  const modeRef = useRef({ lang: 'en-US', onDevice: false, continuous: true });
   const restartsRef = useRef([]); 
   const restartTimerRef = useRef(null);
   const interimRef = useRef('');
   const ignoreEndsRef = useRef(0); 
   const startWatchdogRef = useRef(null);
+  const lastFinalRef = useRef({ text: '', at: 0 });
+  const toggleRef = useRef(null);
   languageRef.current = language;
   autoSpeakRef.current = autoSpeak;
 
@@ -128,6 +135,11 @@ export default function SignCaptureScreen({ navigation, route }) {
 
   useEffect(() => {
     if (listeningRef.current) stopListening();
+    setReplies([]);
+    setInterim('');
+    interimRef.current = '';
+    setMicError(null);
+    setMicNote(null);
   }, [language]);
 
   const startRecognition = (mode) => {
@@ -139,12 +151,16 @@ export default function SignCaptureScreen({ navigation, route }) {
       continuous: mode.continuous,
       addsPunctuation: true,
       requiresOnDeviceRecognition: mode.onDevice,
+      contextualStrings: buildVocabulary(languageRef.current),
+      maxAlternatives: 5,
+      androidIntentOptions: {
+        EXTRA_LANGUAGE_MODEL: 'free_form',
+        EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: STT_SILENCE_COMPLETE_MS || 1800,
+        EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS:
+          STT_SILENCE_POSSIBLY_COMPLETE_MS || 1500,
+        EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS: STT_MIN_LENGTH_MS || 1500,
+      },
     };
-    if (languageRef.current !== 'tagalog') {
-      // English: bias towards the app's vocabulary and ask for alternative guesses.
-      options.contextualStrings = buildVocabulary('english');
-      options.maxAlternatives = 5;
-    }
     ExpoSpeechRecognitionModule.start(options);
     startWatchdogRef.current = setTimeout(onStartTimeout, START_TIMEOUT_MS);
   };
@@ -184,8 +200,7 @@ export default function SignCaptureScreen({ navigation, route }) {
     clearTimeout(restartTimerRef.current);
     clearTimeout(startWatchdogRef.current);
   
-    const pending = interimRef.current;
-    if (pending) setReplies((r) => [...r.slice(-19), pending]);
+    commitText(interimRef.current);
     interimRef.current = '';
     setInterim('');
     setMicState('idle'); 
@@ -205,6 +220,7 @@ export default function SignCaptureScreen({ navigation, route }) {
   });
   useSpeechRecognitionEvent('end', () => {
     dbg('event: end');
+    commitText(interimRef.current);
     interimRef.current = '';
     setInterim('');
     if (ignoreEndsRef.current > 0) {
@@ -234,21 +250,45 @@ export default function SignCaptureScreen({ navigation, route }) {
       }
     }, 250);
   });
+  const commitText = (text) => {
+    const t = String(text || '').trim();
+    if (!t) return;
+    const now = Date.now();
+    const last = lastFinalRef.current;
+    if (last.text.toLowerCase() === t.toLowerCase() && now - last.at < 1500) return;
+    lastFinalRef.current = { text: t, at: now };
+    setReplies((r) => [...r.slice(-19), t]);
+  };
+
   useSpeechRecognitionEvent('result', (event) => {
     const lang = languageRef.current;
-    const text = fixTranscript(pickTranscript(event.results, lang), lang).trim();
-    dbg('event: result', event.isFinal, text);
-    if (!text) return;
+    const { text, removed } = processResults(event.results, lang);
+    dbg('event: result', event.isFinal, removed, text);
+    if (removed > 0) {
+      setMicNote(
+        lang === 'tagalog'
+          ? 'English words were ignored. Please speak in Tagalog.'
+          : 'Tagalog words were ignored. Please speak in English.'
+      );
+    } else if (text && event.isFinal) {
+      setMicNote(null);
+    }
+    if (!text) {
+      if (event.isFinal) {
+        interimRef.current = '';
+        setInterim('');
+      }
+      return;
+    }
     if (event.isFinal) {
       interimRef.current = '';
-      setReplies((r) => [...r.slice(-19), text]);
+      commitText(text);
       setInterim('');
     } else {
       interimRef.current = text;
       setInterim(text);
     }
   });
-  // Restart recognition with a different mode (used by the fallbacks below).
   const restartWith = (mode) => {
     modeRef.current = mode;
     ignoreEndsRef.current += 1;
@@ -263,29 +303,43 @@ export default function SignCaptureScreen({ navigation, route }) {
     dbg('event: error', event.error, event.message);
     if (event.error === 'no-speech' || event.error === 'speech-timeout' || event.error === 'aborted') return;
     const m = modeRef.current;
+    const isTagalog = languageRef.current === 'tagalog';
     if (event.error === 'network' && listeningRef.current && !m.onDevice && m.offlineLocale) {
-      // No internet: switch to the installed offline model instead of giving up.
       dbg('network error, falling back to offline', m.offlineLocale);
       setMicMode('offline');
       restartWith({ ...m, lang: m.offlineLocale, onDevice: true });
       return;
     }
+    if (isTagalog && listeningRef.current && !m.onDevice && event.error === 'language-not-supported') {
+      const alt = (STT_TAGALOG_LOCALES || []).find(
+        (l) => normLocale(l) !== normLocale(m.lang) && !(m.tried || []).includes(normLocale(l))
+      );
+      if (alt) {
+        dbg('language-not-supported, retrying with', alt);
+        restartWith({ ...m, lang: alt, tried: [...(m.tried || []), normLocale(m.lang)] });
+        return;
+      }
+    }
     failMic(
       event.error === 'not-allowed'
         ? 'Microphone permission denied.'
         : event.error === 'language-not-supported'
-        ? 'Speech recognition is not available for this language on this phone. For Tagalog, install the offline Filipino speech model.'
+        ? 'Speech recognition is not available for this language on this phone.'
         : event.error === 'network'
-        ? 'Online speech recognition needs an internet connection.'
+        ? isTagalog
+          ? 'Speech to text for Tagalog requires an internet connection to work. Please connect to Wi-Fi or mobile data, then tap Speak again.'
+          : 'Online speech recognition needs an internet connection.'
         : event.error === 'service-not-allowed'
         ? 'The phone\'s speech recognition service is disabled or not allowed.'
         : event.message || String(event.error)
     );
   });
 
-  const offlineModelReady = async (lang) => {
+  const offlineModelReady = async (lang, knownInfo) => {
     if (!ExpoSpeechRecognitionModule.supportsOnDeviceRecognition()) return null;
-    const info = await withTimeout(ExpoSpeechRecognitionModule.getSupportedLocales({}), 1500, null);
+    const info =
+      knownInfo ??
+      (await withTimeout(ExpoSpeechRecognitionModule.getSupportedLocales({}), 1500, null));
     if (!info) return null;
     const want = LOCALE_ALIASES[normLocale(lang)] ?? [normLocale(lang)];
     return (info.installedLocales ?? []).find((l) => want.includes(normLocale(l))) ?? null;
@@ -300,6 +354,7 @@ export default function SignCaptureScreen({ navigation, route }) {
     const token = ++startTokenRef.current;
     const cancelled = () => !listeningRef.current || token !== startTokenRef.current;
     setMicError(null);
+    setMicNote(null);
     interimRef.current = '';
     setInterim('');
     setMicState('starting'); 
@@ -310,44 +365,22 @@ export default function SignCaptureScreen({ navigation, route }) {
       if (!perm.granted) return failMic('Microphone permission denied.');
 
       const isTagalog = languageRef.current === 'tagalog';
-      const localeInfo = isTagalog
-        ? null
-        : await withTimeout(ExpoSpeechRecognitionModule.getSupportedLocales({}), 1500, null);
-      const lang = isTagalog ? 'fil-PH' : pickEnglishLocale(localeInfo);
-      const langName = lang === 'fil-PH' ? 'Tagalog' : 'English';
-      const installedLocale = await offlineModelReady(lang);
-      // English prefers the online recognizer (more accurate) and keeps the offline model
-      // as a fallback; Tagalog keeps using the offline model only.
-      const preferOnline = !isTagalog && STT_PREFER_ONLINE_ENGLISH;
-      const onDevice = !!installedLocale && !preferOnline;
+      const localeInfo = await withTimeout(
+        ExpoSpeechRecognitionModule.getSupportedLocales({}),
+        1500,
+        null
+      );
+      const lang = isTagalog ? pickTagalogLocale(localeInfo) : pickEnglishLocale(localeInfo);
+      const installedLocale = isTagalog ? null : await offlineModelReady(lang, localeInfo);
+      const preferOnline = isTagalog ? true : STT_PREFER_ONLINE_ENGLISH;
+      const serviceAvailable = ExpoSpeechRecognitionModule.isRecognitionAvailable();
+      const onDevice = !!installedLocale && (!preferOnline || !serviceAvailable);
       if (cancelled()) return;
 
-      if (!onDevice) {
-        if (OFFLINE_ONLY.includes(lang)) {
-          const dl = await withTimeout(
-            ExpoSpeechRecognitionModule.androidTriggerOfflineModelDownload({ locale: lang }),
-            4000,
-            null
-          );
-          if (cancelled()) return;
-          dbg('offline model download', JSON.stringify(dl));
-          const howTo =
-            'Open the Google app > Settings > Voice > Offline speech recognition and download Filipino, then tap Speak again.';
-          return failMic(
-            !dl
-              ? `The offline ${langName} speech model is not installed. ${howTo}`
-              : dl.status === 'download_success'
-              ? `The offline ${langName} model finished downloading. Tap Speak again - it now works without internet.`
-              : dl.status === 'download_scheduled'
-              ? `The offline ${langName} model is downloading (it may wait for Wi-Fi). Tap Speak again when it finishes.`
-              : `Tap Download in the dialog to install the offline ${langName} model (needs internet once), then tap Speak again.`
-          );
-        }
-        if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
-          return failMic(
-            'Speech recognition is not available on this phone. Install and enable "Speech Recognition & Synthesis" by Google.'
-          );
-        }
+      if (!onDevice && !serviceAvailable) {
+        return failMic(
+          'Speech recognition is not available on this phone. Install and enable "Speech Recognition & Synthesis" by Google.'
+        );
       }
 
       Speech.stop();
@@ -356,6 +389,7 @@ export default function SignCaptureScreen({ navigation, route }) {
         onDevice,
         continuous: true,
         offlineLocale: preferOnline ? installedLocale || null : null,
+        tried: [],
       };
       setMicMode(onDevice ? 'offline' : 'online');
       restartsRef.current = [];
@@ -365,6 +399,8 @@ export default function SignCaptureScreen({ navigation, route }) {
     }
   };
 
+  toggleRef.current = toggleListening;
+
   const openSpeak = () => {
     setMicOpen(true);
     if (!listeningRef.current) toggleListening();
@@ -373,6 +409,7 @@ export default function SignCaptureScreen({ navigation, route }) {
     if (listeningRef.current) stopListening();
     setMicOpen(false);
     setMicError(null);
+    setMicNote(null);
   };
 
  
@@ -455,7 +492,6 @@ export default function SignCaptureScreen({ navigation, route }) {
     });
   };
 
-  // camera permission before start
   if (!hasPermission) {
     return (
       <View style={[styles.container, styles.center]}>
@@ -570,8 +606,8 @@ export default function SignCaptureScreen({ navigation, route }) {
       {/* usage tip */}
       <View style={styles.tipBanner} pointerEvents="none">
         <Text style={styles.tipText}>
-          Please face the camera directly and sign slowly and clearly. Avoid making gestures too
-          quickly for better recognition accuracy.
+         Face the camera directly and keep your hands clearly visible within the camera frame. 
+         Sign slowly and clearly to ensure accurate sign language recognition.
         </Text>
       </View>
 
@@ -684,6 +720,7 @@ export default function SignCaptureScreen({ navigation, route }) {
                 </Text>
               ) : null}
             </ScrollView>
+            {micNote && !micError ? <Text style={styles.noteText}>{micNote}</Text> : null}
             {micError ? <Text style={styles.errorText}>{micError}</Text> : null}
             <View style={styles.row}>
               <TouchableOpacity
@@ -692,6 +729,7 @@ export default function SignCaptureScreen({ navigation, route }) {
                   setReplies([]);
                   setInterim('');
                   setMicError(null);
+                  setMicNote(null);
                 }}
               >
                 <Text style={styles.secondaryButtonText}>Clear</Text>
@@ -818,6 +856,7 @@ const styles = StyleSheet.create({
   mainTextUnavailable: { color: '#FFB74D', fontSize: 26 },
   unavailableHint: { fontFamily: fonts.body, fontSize: 12, color: '#FFD9A0', marginBottom: 8 },
   errorText: { fontFamily: fonts.body, fontSize: 10, color: '#FFB4B4', marginBottom: 6 },
+  noteText: { fontFamily: fonts.body, fontSize: 10, color: '#FFD580', marginBottom: 6 },
   transcript: {
     fontFamily: fonts.body,
     fontSize: 13,
