@@ -1,4 +1,3 @@
-// screens/SplashScreen.js
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ImageBackground } from 'react-native';
 import { colors, fonts, radii } from '../theme';
