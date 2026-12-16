@@ -1,7 +1,3 @@
-// screens/PhrasebookScreen.js
-// Offline Phrasebook (FR-7): everything is bundled with the app, no network needed.
-//   Letters tab  -> card grid of the FSL alphabet (picture + letter)
-//   Phrases tab  -> text-only phrases; the Speak button reads them aloud (device TTS)
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
@@ -10,6 +6,11 @@ import {
   TouchableOpacity,
   FlatList,
   Image,
+  Modal,
+  Alert,
+  ScrollView,
+  KeyboardAvoidingView,
+  Platform,
   StyleSheet,
   useWindowDimensions,
 } from 'react-native';
@@ -17,6 +18,7 @@ import * as Speech from 'expo-speech';
 import { colors, fonts, radii } from '../theme';
 import { LETTERS } from '../data/letters';
 import { PHRASES, CATEGORIES } from '../data/phrases';
+import { KEYS, loadJSON, saveJSON } from '../lib/storage';
 
 const COLUMNS = 3;
 
@@ -28,7 +30,6 @@ const CATEGORY_COLORS = {
 };
 
 
-// Pad the letter list so the last row keeps the same card width (26 is not divisible by 3)
 const PADDED_LETTERS = (() => {
   const items = [...LETTERS];
   while (items.length % COLUMNS !== 0) {
@@ -38,41 +39,108 @@ const PADDED_LETTERS = (() => {
 })();
 
 export default function PhrasebookScreen({ navigation, route }) {
-  const language = route?.params?.language ?? 'tagalog';
+  const language = route?.params?.language ?? 'english';
   const { width: screenWidth } = useWindowDimensions();
-  const cardWidth = (screenWidth - 32) / COLUMNS - 10; // 32 = screen padding, 10 = card margins
-  const [tab, setTab] = useState('letters'); // 'letters' | 'phrases'
+  const cardWidth = (screenWidth - 32) / COLUMNS - 10; 
+  const [tab, setTab] = useState('letters'); 
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('Emergency');
   const [speakingId, setSpeakingId] = useState(null);
 
-  // Stop any speech when leaving the screen
+  const [customPhrases, setCustomPhrases] = useState(() => loadJSON(KEYS.customPhrases, []));
+  const [modalVisible, setModalVisible] = useState(false);
+  const [formTagalog, setFormTagalog] = useState('');
+  const [formEnglish, setFormEnglish] = useState('');
+  const [formCategory, setFormCategory] = useState('Travel');
+  const [formError, setFormError] = useState('');
+
   useEffect(() => () => Speech.stop(), []);
 
   const phrases = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return PHRASES.filter(
+    return [...PHRASES, ...customPhrases].filter(
       (p) =>
         p.category === activeCategory &&
         (q.length === 0 ||
           p.tagalog.toLowerCase().includes(q) ||
           p.english.toLowerCase().includes(q))
     );
-  }, [query, activeCategory]);
+  }, [query, activeCategory, customPhrases]);
+
+
+  const getTexts = (item) => {
+    const pref = language === 'tagalog' ? 'tagalog' : 'english';
+    const other = pref === 'tagalog' ? 'english' : 'tagalog';
+    const mainLang = item[pref] ? pref : other;
+    const subLang = mainLang === 'tagalog' ? 'english' : 'tagalog';
+    return { main: item[mainLang], sub: item[subLang], mainLang };
+  };
+
+  const openAddModal = () => {
+    setFormTagalog('');
+    setFormEnglish('');
+    setFormCategory(activeCategory);
+    setFormError('');
+    setModalVisible(true);
+  };
+
+  const savePhrase = () => {
+    const tl = formTagalog.trim();
+    const en = formEnglish.trim();
+    if (!tl && !en) {
+      setFormError('Type the phrase in English, Tagalog, or both.');
+      return;
+    }
+    const item = {
+      id: `custom-${Date.now()}`,
+      category: formCategory,
+      isEmergency: formCategory === 'Emergency',
+      tagalog: tl,
+      english: en,
+      custom: true,
+    };
+    const next = [item, ...customPhrases];
+    if (!saveJSON(KEYS.customPhrases, next)) {
+      Alert.alert('Could not save', 'Your phrase could not be saved on this phone.');
+      return;
+    }
+    setCustomPhrases(next);
+    setQuery('');
+    setActiveCategory(formCategory);
+    setModalVisible(false);
+  };
+
+  const confirmDelete = (item) => {
+    Alert.alert('Delete phrase?', getTexts(item).main, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          if (speakingId === item.id) {
+            Speech.stop();
+            setSpeakingId(null);
+          }
+          const next = customPhrases.filter((p) => p.id !== item.id);
+          setCustomPhrases(next);
+          saveJSON(KEYS.customPhrases, next);
+        },
+      },
+    ]);
+  };
 
   const speak = (item) => {
-    // Tapping the button again while it is speaking stops it
     if (speakingId === item.id) {
       Speech.stop();
       setSpeakingId(null);
       return;
     }
     Speech.stop();
-    const isTagalog = language === 'tagalog';
+    const { main, mainLang } = getTexts(item);
     setSpeakingId(item.id);
     const clear = () => setSpeakingId((cur) => (cur === item.id ? null : cur));
-    Speech.speak(isTagalog ? item.tagalog : item.english, {
-      language: isTagalog ? 'fil-PH' : 'en-US',
+    Speech.speak(main, {
+      language: mainLang === 'tagalog' ? 'fil-PH' : 'en-US',
       rate: 0.9,
       onDone: clear,
       onStopped: clear,
@@ -96,21 +164,27 @@ export default function PhrasebookScreen({ navigation, route }) {
 
   const renderPhrase = ({ item }) => {
     const isSpeaking = speakingId === item.id;
-    const main = language === 'tagalog' ? item.tagalog : item.english;
-    const sub = language === 'tagalog' ? item.english : item.tagalog;
+    const { main, sub } = getTexts(item);
     return (
       <View style={[styles.phraseCard, item.isEmergency && styles.phraseCardEmergency]}>
         <View style={styles.phraseTextWrap}>
           <Text style={styles.phraseMain}>{main}</Text>
-          <Text style={styles.phraseSub}>{sub}</Text>
+          {sub ? <Text style={styles.phraseSub}>{sub}</Text> : null}
         </View>
-        <TouchableOpacity
-          style={[styles.speakButton, isSpeaking && styles.speakButtonActive]}
-          onPress={() => speak(item)}
-          activeOpacity={0.85}
-        >
-          <Text style={styles.speakButtonText}>{isSpeaking ? '⏹ Stop' : '🔊 Speak'}</Text>
-        </TouchableOpacity>
+        <View style={styles.phraseActions}>
+          <TouchableOpacity
+            style={[styles.speakButton, isSpeaking && styles.speakButtonActive]}
+            onPress={() => speak(item)}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.speakButtonText}>{isSpeaking ? '⏹ Stop' : '🔊 Speak'}</Text>
+          </TouchableOpacity>
+          {item.custom ? (
+            <TouchableOpacity onPress={() => confirmDelete(item)} style={styles.deleteButton}>
+              <Text style={styles.deleteButtonText}>Delete</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
       </View>
     );
   };
@@ -143,7 +217,7 @@ export default function PhrasebookScreen({ navigation, route }) {
 
       {tab === 'letters' ? (
         <FlatList
-          key="letters" // separate key because numColumns is set
+          key="letters" 
           data={PADDED_LETTERS}
           keyExtractor={(item) => item.letter}
           numColumns={COLUMNS}
@@ -188,6 +262,16 @@ export default function PhrasebookScreen({ navigation, route }) {
             ))}
           </View>
 
+          <TouchableOpacity
+            style={styles.addButton}
+            onPress={openAddModal}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Add a phrase"
+          >
+            <Text style={styles.addButtonText}>＋ Add phrase</Text>
+          </TouchableOpacity>
+
           <FlatList
             key="phrases"
             data={phrases}
@@ -199,6 +283,97 @@ export default function PhrasebookScreen({ navigation, route }) {
           />
         </>
       )}
+
+      {/* Add-phrase form */}
+      <Modal
+        visible={modalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.modalSheet}>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+              <Text style={styles.modalTitle}>Add a phrase</Text>
+
+              <Text style={styles.fieldLabel}>English</Text>
+              <TextInput
+                style={styles.fieldInput}
+                value={formEnglish}
+                onChangeText={(t) => {
+                  setFormEnglish(t);
+                  setFormError('');
+                }}
+                placeholder="e.g. Where is the restroom?"
+                placeholderTextColor={colors.textMuted}
+                multiline
+                maxLength={120}
+              />
+
+              <Text style={styles.fieldLabel}>Tagalog</Text>
+              <TextInput
+                style={styles.fieldInput}
+                value={formTagalog}
+                onChangeText={(t) => {
+                  setFormTagalog(t);
+                  setFormError('');
+                }}
+                placeholder="e.g. Nasaan po ang banyo?"
+                placeholderTextColor={colors.textMuted}
+                multiline
+                maxLength={120}
+              />
+
+              <Text style={styles.fieldLabel}>Category</Text>
+              <View style={styles.categoryRow}>
+                {CATEGORIES.map((cat) => (
+                  <TouchableOpacity
+                    key={cat}
+                    style={[
+                      styles.categoryPill,
+                      { backgroundColor: CATEGORY_COLORS[cat] },
+                      formCategory === cat && styles.categoryPillSelected,
+                    ]}
+                    onPress={() => setFormCategory(cat)}
+                    activeOpacity={0.85}
+                  >
+                    <Text
+                      style={[
+                        styles.categoryPillText,
+                        cat === 'Food' && { color: colors.textDark },
+                      ]}
+                    >
+                      {cat}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              {formError ? <Text style={styles.formError}>{formError}</Text> : null}
+
+              <View style={styles.modalButtons}>
+                <TouchableOpacity
+                  style={[styles.modalButton, styles.modalCancel]}
+                  onPress={() => setModalVisible(false)}
+                  activeOpacity={0.85}
+                >
+                  <Text style={[styles.modalButtonText, { color: colors.textDark }]}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modalButton, styles.modalSave]}
+                  onPress={savePhrase}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.modalButtonText}>Save</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
@@ -350,6 +525,102 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textMuted,
     marginTop: 3,
+  },
+  phraseActions: {
+    alignItems: 'center',
+  },
+  deleteButton: {
+    paddingTop: 8,
+    paddingHorizontal: 4,
+  },
+  deleteButtonText: {
+    fontFamily: fonts.body,
+    fontSize: 11,
+    color: colors.deepRed,
+    textDecorationLine: 'underline',
+  },
+  addButton: {
+    alignSelf: 'flex-start',
+    backgroundColor: colors.gold,
+    paddingVertical: 9,
+    paddingHorizontal: 16,
+    borderRadius: radii.pill,
+    marginBottom: 14,
+  },
+  addButtonText: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 13,
+    color: colors.textDark,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    maxHeight: '90%',
+    backgroundColor: colors.cream,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    paddingBottom: 28,
+  },
+  modalTitle: {
+    fontFamily: fonts.heading,
+    fontSize: 20,
+    color: colors.navy,
+    marginBottom: 14,
+  },
+  fieldLabel: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 12,
+    color: colors.textMuted,
+    marginBottom: 6,
+  },
+  fieldInput: {
+    backgroundColor: colors.white,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontFamily: fonts.body,
+    fontSize: 14,
+    color: colors.textDark,
+    marginBottom: 14,
+    minHeight: 46,
+    textAlignVertical: 'top',
+  },
+  categoryPillSelected: {
+    opacity: 1,
+    borderWidth: 2,
+    borderColor: colors.navy,
+  },
+  formError: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.deepRed,
+    marginBottom: 10,
+  },
+  modalButtons: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  modalButton: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: radii.pill,
+    alignItems: 'center',
+  },
+  modalCancel: {
+    backgroundColor: 'rgba(27,42,61,0.1)',
+  },
+  modalSave: {
+    backgroundColor: colors.navy,
+  },
+  modalButtonText: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 14,
+    color: colors.white,
   },
   speakButton: {
     backgroundColor: colors.navy,
