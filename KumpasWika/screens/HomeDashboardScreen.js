@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { colors, fonts, radii } from '../theme';
 
 export default function HomeDashboardScreen({ navigation, route }) {
-  const language = route?.params?.language ?? 'tagalog';
+  const language = route?.params?.language ?? 'english';
 
   return (
     <View style={styles.container}>
@@ -11,9 +11,6 @@ export default function HomeDashboardScreen({ navigation, route }) {
         <Text style={styles.brand}>
           Kumpas<Text style={styles.brandAccent}>Wika</Text>
         </Text>
-        <TouchableOpacity>
-          <Text style={styles.settingsIcon}>⚙️</Text>
-        </TouchableOpacity>
       </View>
       <Text style={styles.statusText}>
         {language === 'tagalog' ? 'TL' : 'EN'} ACTIVE · READY TO SIGN
@@ -50,7 +47,7 @@ export default function HomeDashboardScreen({ navigation, route }) {
       <View style={styles.tileRow}>
         <TouchableOpacity
           style={styles.tile}
-          onPress={() => navigation.navigate('Icebreaker')}
+          onPress={() => navigation.navigate('Icebreaker', { language })}
           activeOpacity={0.85}
         >
           <Text style={styles.tileIcon}>🏝️</Text>
@@ -91,9 +88,6 @@ const styles = StyleSheet.create({
   },
   brandAccent: {
     color: colors.deepRed,
-  },
-  settingsIcon: {
-    fontSize: 20,
   },
   statusText: {
     fontFamily: fonts.bodyBold,
