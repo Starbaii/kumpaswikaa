@@ -7,7 +7,7 @@ import { PHRASES } from '../data/phrases';
 const ICONS = { 1: '🆘', 2: '🚑', 3: '🔥', 4: '🩺', 5: '📍' };
 
 export default function EmergencyScreen({ navigation, route }) {
-  const [language, setLanguage] = useState(route?.params?.language ?? 'tagalog');
+  const [language, setLanguage] = useState(route?.params?.language ?? 'english');
   const [speakingId, setSpeakingId] = useState(null);
 
   const phrases = useMemo(
