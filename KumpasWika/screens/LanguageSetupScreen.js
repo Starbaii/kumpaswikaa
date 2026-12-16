@@ -1,10 +1,9 @@
-// screens/LanguageSetupScreen.js
 import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { colors, fonts, radii } from '../theme';
 
 export default function LanguageSetupScreen({ navigation }) {
-  const [selected, setSelected] = useState('tagalog');
+  const [selected, setSelected] = useState('english');
 
   return (
     <View style={styles.container}>
@@ -16,18 +15,6 @@ export default function LanguageSetupScreen({ navigation }) {
       <TouchableOpacity
         style={[
           styles.langButton,
-          { backgroundColor: colors.deepRed },
-          selected === 'tagalog' && styles.langButtonActive,
-        ]}
-        onPress={() => setSelected('tagalog')}
-        activeOpacity={0.85}
-      >
-        <Text style={styles.langButtonText}>Tagalog</Text>
-      </TouchableOpacity>
-
-      <TouchableOpacity
-        style={[
-          styles.langButton,
           { backgroundColor: colors.navy },
           selected === 'english' && styles.langButtonActive,
         ]}
@@ -35,6 +22,18 @@ export default function LanguageSetupScreen({ navigation }) {
         activeOpacity={0.85}
       >
         <Text style={styles.langButtonText}>English</Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[
+          styles.langButton,
+          { backgroundColor: colors.deepRed },
+          selected === 'tagalog' && styles.langButtonActive,
+        ]}
+        onPress={() => setSelected('tagalog')}
+        activeOpacity={0.85}
+      >
+        <Text style={styles.langButtonText}>Tagalog</Text>
       </TouchableOpacity>
 
       <View style={styles.permissionsCard}>
