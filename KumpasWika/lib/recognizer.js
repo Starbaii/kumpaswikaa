@@ -10,7 +10,7 @@ class SignRecognizer {
 
     this.staticV = this.staticForest.featureVersion;
     this.videoV = this.videoForest.featureVersion;
-    const wantStatic = cfg.FEATURES_PER_FRAME; // 126 in both versions
+    const wantStatic = cfg.FEATURES_PER_FRAME; 
     const wantVideo = this.videoV === 2 ? cfg.FEATURES_PER_VIDEO_V2 : cfg.FEATURES_PER_VIDEO;
     if (this.staticForest.nFeatures !== wantStatic) {
       throw new Error(
@@ -184,7 +184,8 @@ class SignRecognizer {
       unk.videoRuns++;
       if (v.confidence > unk.best) unk.best = v.confidence;
     }
-    if (candidate) this._resetUnknown(now); 
+    if (candidate) this._resetUnknown(now);
+    const unavailable =
       cfg.UNKNOWN_ENABLED &&
       !candidate &&
       now - this.unk.start >= cfg.UNKNOWN_AFTER_MS &&
