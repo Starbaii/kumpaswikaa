@@ -85,12 +85,13 @@ function fromLegacy(js) {
   return { feat, thr, right, roots, leafStart, leafCls, leafP };
 }
 
-// Labels that are almost certainly the same sign recorded under two names.
-// Used only to add probabilities together (see buildGroups). Edit as needed.
+
 const CLASS_ALIASES = {
   "i_don't_know": "don't_know",
   "i_don't_understand": "don't_understand",
   i_understand: 'understand',
+  what_is_your_name: "what's_your_name",
+  "i'm_good": "i'm_fine",
 };
 
 const canonical = (label) => {
@@ -98,8 +99,6 @@ const canonical = (label) => {
   return CLASS_ALIASES[s] || s;
 };
 
-// Maps every class index to a group index. Classes that normalise to the same name share
-// a group; a group of one keeps its original label (so single letters keep their case).
 function buildGroups(classes, merge) {
   const names = classes.map((c) => (merge ? canonical(c) : String(c)));
   const order = [];
@@ -166,14 +165,17 @@ function predict(forest, x, scratch) {
   if (nGroups === proba.length) {
     let best = 0;
     for (let c = 1; c < proba.length; c++) if (proba[c] > proba[best]) best = c;
-    return { label: forest.classes[best], confidence: proba[best] };
+    let second = 0;
+    for (let c = 0; c < proba.length; c++) if (c !== best && proba[c] > second) second = proba[c];
+    return { label: forest.classes[best], confidence: proba[best], second };
   }
-  // Some classes share a group: add their probabilities, then take the best group.
   const sums = new Float64Array(nGroups);
   for (let c = 0; c < proba.length; c++) sums[groupOf[c]] += proba[c];
   let best = 0;
   for (let g = 1; g < nGroups; g++) if (sums[g] > sums[best]) best = g;
-  return { label: labels[best], confidence: sums[best] };
+  let second = 0;
+  for (let g = 0; g < nGroups; g++) if (g !== best && sums[g] > second) second = sums[g];
+  return { label: labels[best], confidence: sums[best], second };
 }
 
 module.exports = { loadForest, predictProba, predict };
