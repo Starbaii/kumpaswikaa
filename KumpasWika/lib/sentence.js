@@ -1,7 +1,7 @@
-
 const { labelText } = require('./labels');
 
-function buildSentence(labels, language) {
+
+function buildWords(labels, language) {
   const words = [];
   let spelling = '';
   for (const label of labels) {
@@ -17,7 +17,11 @@ function buildSentence(labels, language) {
     }
   }
   if (spelling) words.push(spelling);
-  return words.join(' ');
+  return words;
 }
 
-module.exports = { buildSentence };
+function buildSentence(labels, language) {
+  return buildWords(labels, language).join(' ');
+}
+
+module.exports = { buildSentence, buildWords };
